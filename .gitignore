@@ -4,3 +4,5 @@
 ._*
 *.tmp
 *.bak
+__pycache__/
+*.pyc

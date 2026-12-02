@@ -103,6 +103,12 @@ bool buzzerState = false;
 bool motorState = false;
 bool ledState = false;
 
+// The Pi sends a 160x120 RGB565 frame in acknowledged blocks.
+const uint16_t FRAME_WIDTH = 160;
+const uint16_t FRAME_HEIGHT = 120;
+const uint16_t FRAME_BLOCK_PIXELS = 1024;
+uint16_t frameBlock[FRAME_BLOCK_PIXELS];
+
 // ==================================================
 // 7. TOUCHSCREEN COLOURS
 // ==================================================
@@ -122,7 +128,8 @@ bool ledState = false;
 
 void setup() {
 
-  Serial.begin(9600);
+  Serial.begin(1000000);
+  Serial.setTimeout(1500);
 
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 
@@ -512,7 +519,7 @@ void readTouchscreen() {
   else if (x >= 214 && x <= 310 && y >= 175 && y <= 230) {
 
     Serial.println("EVENT,REPEAT");
-    showMessage("REPEAT REQUESTED");
+    showMessage("LISTENING...");
   }
 }
 
@@ -528,6 +535,11 @@ void readSerialCommands() {
   String command = Serial.readStringUntil('\n');
 
   command.trim();
+  if (command.startsWith("TEXT:")) {
+    currentState = IDLE;
+    drawTextScreen(command.substring(5));
+    return;
+  }
   command.toUpperCase();
 
   if (command == "CAMERA_START") {
@@ -550,13 +562,47 @@ void readSerialCommands() {
   }
 
   else if (command == "REPEAT") {
-    showMessage("REPEAT REQUESTED");
+    showMessage("LISTENING...");
   }
 
   else if (command == "STATUS") {
 
     Serial.print("CURRENT STATE: ");
     Serial.println(currentState);
+  }
+
+  else if (command == "FRAME") {
+    receiveCameraFrame();
+  }
+}
+
+void receiveCameraFrame() {
+  if (currentState != CAMERA_MODE || !screenReady) {
+    Serial.println("NO_CAM");
+    return;
+  }
+
+  tft.setAddrWindow(80, 60, 239, 179);
+  Serial.println("READY");
+  bool first = true;
+  for (uint16_t pixels = 0; pixels < FRAME_WIDTH * FRAME_HEIGHT;
+       pixels += FRAME_BLOCK_PIXELS) {
+    uint16_t remaining = FRAME_WIDTH * FRAME_HEIGHT - pixels;
+    uint16_t blockPixels = remaining < FRAME_BLOCK_PIXELS ? remaining : FRAME_BLOCK_PIXELS;
+    size_t blockBytes = (size_t)blockPixels * sizeof(uint16_t);
+    size_t count = Serial.readBytes((char *)frameBlock, blockBytes);
+    if (count != blockBytes) {
+      Serial.println("FRAME_ERROR");
+      return;
+    }
+    tft.pushColors(frameBlock, blockPixels, first);
+    first = false;
+    readButton();
+    if (currentState != CAMERA_MODE) {
+      Serial.println("STOP");
+      return;
+    }
+    Serial.println("ACK");
   }
 }
 
@@ -657,14 +703,8 @@ void drawCameraScreen() {
   tft.setCursor(65, 15);
   tft.print("ASL CAMERA");
 
-  tft.drawRoundRect(15, 55, 290, 125, 8, WHITE);
-
-  tft.setTextSize(2);
-  tft.setCursor(75, 100);
-  tft.print("CAMERA");
-
-  tft.setCursor(75, 125);
-  tft.print("PLACEHOLDER");
+  tft.drawRoundRect(75, 55, 170, 130, 6, WHITE);
+  tft.fillRect(80, 60, FRAME_WIDTH, FRAME_HEIGHT, BLACK);
 
   tft.setTextSize(1);
   tft.setCursor(50, 200);
@@ -713,6 +753,29 @@ void showMessage(const char* message) {
 
   Serial.print("SCREEN MESSAGE: ");
   Serial.println(message);
+}
+
+// Text from the Raspberry Pi: doctor speech or a recognised sign.
+void drawTextScreen(const String &message) {
+  if (!screenReady) return;
+  tft.fillScreen(DARK_BLUE);
+  tft.setTextColor(WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(12, 12);
+  tft.print("Hear Me, See Me");
+  tft.drawFastHLine(12, 42, 296, LIGHT_BLUE);
+  tft.setTextSize(3);
+  int x = 14, y = 64;
+  for (unsigned int i = 0; i < message.length() && y < 220; i++) {
+    char ch = message[i];
+    if (ch == '\n' || x > 290) { x = 14; y += 30; }
+    if (ch != '\n') {
+      tft.setCursor(x, y);
+      tft.print(ch);
+      x += 18;
+    }
+  }
+  Serial.println("TEXT_OK");
 }
 
 // ==================================================
