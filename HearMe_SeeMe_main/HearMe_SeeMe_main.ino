@@ -519,7 +519,7 @@ void readTouchscreen() {
   else if (x >= 214 && x <= 310 && y >= 175 && y <= 230) {
 
     Serial.println("EVENT,REPEAT");
-    showMessage("REPEAT REQUESTED");
+    showMessage("LISTENING...");
   }
 }
 
@@ -535,6 +535,11 @@ void readSerialCommands() {
   String command = Serial.readStringUntil('\n');
 
   command.trim();
+  if (command.startsWith("TEXT:")) {
+    currentState = IDLE;
+    drawTextScreen(command.substring(5));
+    return;
+  }
   command.toUpperCase();
 
   if (command == "CAMERA_START") {
@@ -557,7 +562,7 @@ void readSerialCommands() {
   }
 
   else if (command == "REPEAT") {
-    showMessage("REPEAT REQUESTED");
+    showMessage("LISTENING...");
   }
 
   else if (command == "STATUS") {
@@ -748,6 +753,29 @@ void showMessage(const char* message) {
 
   Serial.print("SCREEN MESSAGE: ");
   Serial.println(message);
+}
+
+// Text from the Raspberry Pi: doctor speech or a recognised sign.
+void drawTextScreen(const String &message) {
+  if (!screenReady) return;
+  tft.fillScreen(DARK_BLUE);
+  tft.setTextColor(WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(12, 12);
+  tft.print("Hear Me, See Me");
+  tft.drawFastHLine(12, 42, 296, LIGHT_BLUE);
+  tft.setTextSize(3);
+  int x = 14, y = 64;
+  for (unsigned int i = 0; i < message.length() && y < 220; i++) {
+    char ch = message[i];
+    if (ch == '\n' || x > 290) { x = 14; y += 30; }
+    if (ch != '\n') {
+      tft.setCursor(x, y);
+      tft.print(ch);
+      x += 18;
+    }
+  }
+  Serial.println("TEXT_OK");
 }
 
 // ==================================================

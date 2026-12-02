@@ -22,7 +22,7 @@ Arduino development and testing project.
 - Vibration motor module
 - Push-button module
 
-## Raspberry Pi camera preview
+## Raspberry Pi camera preview (previously tested)
 
 The ESP32-S3 AI Camera V1.1 uses DFRobot's USBWebCamera (OV3660) firmware and
 appears on the Raspberry Pi 5 as `ESP UVC Device` (`/dev/video0`). The Pi runs
@@ -57,6 +57,6 @@ Check it with:
 systemctl --user status hearme-preview.service
 ```
 
-The current ESP32-S3 firmware provides USB video. The earlier audio recording
-test firmware is no longer installed; microphone and speaker integration remains
-a separate step.
+The UVC preview above was tested, but is not the firmware currently running on
+the ESP32-S3. See [NEXT_STEPS.md](NEXT_STEPS.md) for the current integration
+state and the remaining work.
