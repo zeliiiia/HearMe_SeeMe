@@ -103,6 +103,12 @@ bool buzzerState = false;
 bool motorState = false;
 bool ledState = false;
 
+// The Pi sends a 160x120 RGB565 frame in acknowledged blocks.
+const uint16_t FRAME_WIDTH = 160;
+const uint16_t FRAME_HEIGHT = 120;
+const uint16_t FRAME_BLOCK_PIXELS = 1024;
+uint16_t frameBlock[FRAME_BLOCK_PIXELS];
+
 // ==================================================
 // 7. TOUCHSCREEN COLOURS
 // ==================================================
@@ -122,7 +128,8 @@ bool ledState = false;
 
 void setup() {
 
-  Serial.begin(9600);
+  Serial.begin(1000000);
+  Serial.setTimeout(1500);
 
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 
@@ -558,6 +565,40 @@ void readSerialCommands() {
     Serial.print("CURRENT STATE: ");
     Serial.println(currentState);
   }
+
+  else if (command == "FRAME") {
+    receiveCameraFrame();
+  }
+}
+
+void receiveCameraFrame() {
+  if (currentState != CAMERA_MODE || !screenReady) {
+    Serial.println("NO_CAM");
+    return;
+  }
+
+  tft.setAddrWindow(80, 60, 239, 179);
+  Serial.println("READY");
+  bool first = true;
+  for (uint16_t pixels = 0; pixels < FRAME_WIDTH * FRAME_HEIGHT;
+       pixels += FRAME_BLOCK_PIXELS) {
+    uint16_t remaining = FRAME_WIDTH * FRAME_HEIGHT - pixels;
+    uint16_t blockPixels = remaining < FRAME_BLOCK_PIXELS ? remaining : FRAME_BLOCK_PIXELS;
+    size_t blockBytes = (size_t)blockPixels * sizeof(uint16_t);
+    size_t count = Serial.readBytes((char *)frameBlock, blockBytes);
+    if (count != blockBytes) {
+      Serial.println("FRAME_ERROR");
+      return;
+    }
+    tft.pushColors(frameBlock, blockPixels, first);
+    first = false;
+    readButton();
+    if (currentState != CAMERA_MODE) {
+      Serial.println("STOP");
+      return;
+    }
+    Serial.println("ACK");
+  }
 }
 
 // ==================================================
@@ -657,14 +698,8 @@ void drawCameraScreen() {
   tft.setCursor(65, 15);
   tft.print("ASL CAMERA");
 
-  tft.drawRoundRect(15, 55, 290, 125, 8, WHITE);
-
-  tft.setTextSize(2);
-  tft.setCursor(75, 100);
-  tft.print("CAMERA");
-
-  tft.setCursor(75, 125);
-  tft.print("PLACEHOLDER");
+  tft.drawRoundRect(75, 55, 170, 130, 6, WHITE);
+  tft.fillRect(80, 60, FRAME_WIDTH, FRAME_HEIGHT, BLACK);
 
   tft.setTextSize(1);
   tft.setCursor(50, 200);
