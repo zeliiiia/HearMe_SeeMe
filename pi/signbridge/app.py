@@ -30,8 +30,8 @@ class App:
         self.online = True
         self.state = State.STARTUP
         self.events: Queue = Queue()
-        self.last_phrase = None                    # Phrase, for REPEAT
-        self.last_doctor_text: str | None = None   # for REPEAT
+        # REPEAT repeats the most recent of these: ("phrase", Phrase) or ("doctor", text)
+        self.last = None
         self.listener = None
 
     @property
@@ -135,19 +135,18 @@ class App:
             self.speak(self.phrases.by_key(button.value))
 
     def on_repeat(self):
-        if self.last_phrase is None and self.last_doctor_text is None:
+        """Same as on the device: repeat only the last thing that happened."""
+        if self.last is None:
             self.hw.screen.show("Nothing to repeat yet")
-            self._ready(show_screen=False)
-            return
-        if self.last_phrase:
-            self.speak(self.last_phrase, show_ready=False)
-        if self.last_doctor_text:
-            self.hw.screen.show(self.last_doctor_text, large=True)
+        elif self.last[0] == "phrase":
+            self.speak(self.last[1], show_ready=False)
+        else:
+            self.hw.screen.show(self.last[1], large=True)
         self._ready(show_screen=False)
 
     # ---- doctor-speech path ------------------------------------------------
     def on_speech(self, text: str):
-        self.last_doctor_text = text               # saved for REPEAT
+        self.last = ("doctor", text)               # saved for REPEAT
         self.hw.screen.show(text, large=True)
         self.hw.led.set("white")
         self.hw.vibration.pulse(2)                 # alert the patient
@@ -164,7 +163,7 @@ class App:
 
     # ---- shared output: show + blue LED + audio + wait --------------------
     def speak(self, phrase, show_ready: bool = True):
-        self.last_phrase = phrase
+        self.last = ("phrase", phrase)
         self.hw.screen.show(phrase.text)
         self.hw.led.set("blue")
         self.hw.audio.play(phrase.audio, phrase.text)

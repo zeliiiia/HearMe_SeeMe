@@ -24,10 +24,10 @@ class MockScreen(Screen):
         if large:  # small screen: big font means few characters per line
             lines = [w for l in lines for w in textwrap.wrap(l, 22)] or [""]
         width = max(len(l) for l in lines) + 4
-        print("â" + "â" * width + "â")
+        print("┌" + "─" * width + "┐")
         for l in lines:
-            print("â  " + l.ljust(width - 2) + "â")
-        print("â" + "â" * width + "â")
+            print("│  " + l.ljust(width - 2) + "│")
+        print("└" + "─" * width + "┘")
 
 
 class MockLed(Led):
@@ -60,7 +60,7 @@ class MockAudio(Audio):
     def check(self): return True
 
     def play(self, audio_file, text=None):
-        print(f"[AUDIO â¶ {audio_file}]")
+        print(f"[AUDIO ▶ {audio_file}]")
         self._until = time.monotonic() + self._dur
 
     def is_playing(self):
@@ -68,10 +68,10 @@ class MockAudio(Audio):
 
 
 class MockButtons(ButtonInput):
-    """Keyboard stands in for the 5 push buttons: y n m h r, then Enter. q quits.
+    """Keyboard stands in for the buttons: y n h r, then Enter. q quits.
     'd some text' simulates the doctor's transcribed speech (no mic needed)."""
     name = "buttons"
-    KEYMAP = {"y": Button.YES, "n": Button.NO, "m": Button.MED,
+    KEYMAP = {"y": Button.YES, "n": Button.NO,
               "h": Button.HELP, "r": Button.REPEAT}
 
     def __init__(self):
@@ -106,7 +106,7 @@ class NullMic(Microphone):
 
     def check(self): return True
 
-    def wait_and_record(self, stop, silence_s, max_s=20.0):
+    def wait_and_record(self, stop, silence_s, max_s=20.0, start_timeout_s=None):
         stop.wait()
         return None
 
@@ -147,7 +147,7 @@ class SpokenAudio(Audio):
         return None
 
     def play(self, audio_file, text=None):
-        print(f"[AUDIO â¶ speaking: {text or audio_file}]")
+        print(f"[AUDIO ▶ speaking: {text or audio_file}]")
         cmd = self._command(text) if text else None
         if cmd:
             self._proc = subprocess.Popen(cmd)

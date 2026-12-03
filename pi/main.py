@@ -5,7 +5,7 @@
   python main.py --camera laptop --speak          # + ASL signs, and phrases spoken out loud
   python main.py --mic laptop --stt local --camera laptop --speak --verbose   # everything
 
-Keys (+Enter): y n m h r = buttons, q = quit.
+Keys (+Enter): y n h r = buttons, q = quit.
 """
 import argparse
 import logging
@@ -60,5 +60,5 @@ if __name__ == "__main__":
     app = App(hw, PhraseBook(root / "config" / "phrases.json"), cfg, stt=stt,
               check_online=has_internet if args.stt == "cloud" else (lambda: True),
               tracker=tracker, classifier=classifier)
-    print("Keys: y n m h r, 'd <text>' = fake doctor speech, q = quit (Enter after each)")
+    print("Keys: y n h r,'d <text>' = fake doctor speech, q = quit (Enter after each)")
     app.run()

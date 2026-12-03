@@ -1,7 +1,7 @@
 """Collect YES/NO/HELP/NONE training examples on the assembled device.
 
-Stop hearme-preview.service first. Watch the Mega screen: it shows which
-gesture to demonstrate and the sample count. Lower hands between examples.
+Do not run hearme_runtime.py at the same time. Watch the Mega screen: it shows
+which gesture to demonstrate and the sample count. Lower hands between examples.
 """
 import argparse
 import glob
@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import serial
 
-from preview_bridge import MEGA_GLOB, wait_for
+from mega_link import MEGA_GLOB, wait_for
 from signbridge.config import Settings
 from signbridge.signs import SignCapturer
 from signbridge.vision import HandTracker
