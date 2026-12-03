@@ -42,20 +42,34 @@ class LaptopMic(Microphone):
             print(f"[mic check failed] {type(e).__name__}: {e}")
             return False
 
-    def wait_and_record(self, stop, silence_s, max_s=20.0):
+    def calibrate(self):
+        """Measure room noise (~0.5 s) to set the voice threshold. Call it at a
+        quiet moment (e.g. at startup); otherwise it runs on first use."""
         import sounddevice as sd
         with sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
                             blocksize=FRAME, device=self.device) as stream:
-            if self.threshold is None:                      # measure room noise (~0.5 s)
-                noise = [float(np.sqrt(np.mean(stream.read(FRAME)[0] ** 2))) for _ in range(16)]
-                self.threshold = max(np.mean(noise) * 3.0, 0.01)
+            self._calibrate(stream)
+
+    def _calibrate(self, stream):
+        noise = [float(np.sqrt(np.mean(stream.read(FRAME)[0] ** 2))) for _ in range(16)]
+        self.threshold = max(np.mean(noise) * 3.0, 0.01)
+
+    def wait_and_record(self, stop, silence_s, max_s=20.0, start_timeout_s=None):
+        import sounddevice as sd
+        with sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
+                            blocksize=FRAME, device=self.device) as stream:
+            if self.threshold is None:
+                self._calibrate(stream)
 
             preroll = deque(maxlen=10)    # keep 0.3 s before the voice starts
-            frames, speaking, loud, quiet = [], False, 0, 0
+            frames, speaking, loud, quiet, waited = [], False, 0, 0, 0
             while not stop.is_set():
                 x = stream.read(FRAME)[0][:, 0]
                 rms = float(np.sqrt(np.mean(x ** 2)))
                 if not speaking:
+                    waited += 1
+                    if start_timeout_s and waited * FRAME_S >= start_timeout_s:
+                        return None                          # nobody started talking
                     preroll.append(x)
                     loud = loud + 1 if rms > self.threshold else 0
                     if loud >= 3:

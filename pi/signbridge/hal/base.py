@@ -46,10 +46,12 @@ class ButtonInput(Device):
 
 class Microphone(Device):
     @abstractmethod
-    def wait_and_record(self, stop, silence_s: float, max_s: float = 20.0):
+    def wait_and_record(self, stop, silence_s: float, max_s: float = 20.0,
+                        start_timeout_s: float | None = None):
         """Block until someone speaks, record until `silence_s` of silence,
-        return WAV bytes. Return None if `stop` (threading.Event) is set or
-        the sound was too short to be speech."""
+        return WAV bytes. Return None if `stop` (threading.Event) is set, if
+        nobody started talking within `start_timeout_s`, or if the sound was
+        too short to be speech."""
 
 
 class Camera(Device):

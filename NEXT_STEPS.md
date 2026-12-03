@@ -4,54 +4,64 @@ This is work in progress. Do not start `pi/hearme_runtime.py` as a service yet.
 
 ## Verified on the hardware
 
-- The Mega firmware in `HearMe_SeeMe_main/HearMe_SeeMe_main.ino` was flashed and
-  verified. The Pi sent `TEXT:How are you feeling?` and the Mega replied `TEXT_OK`.
-- The ESP32-S3 is currently running the first `esp32/hearme_camera_audio` build.
-  The Pi recognizes its integrated microphone and SPK output as a USB audio
-  device named `HearMeSeeMe Audio`.
+- An earlier revision of the Mega firmware was flashed and verified: the Pi sent
+  `TEXT:How are you feeling?` and the Mega replied `TEXT_OK`.
+- The ESP32-S3 is running the first `esp32/hearme_camera_audio` build. The Pi
+  recognizes its integrated microphone and SPK output as a USB audio device
+  named `HearMeSeeMe Audio`.
 - After setting USB playback volume to 50/50 with `amixer`, the attached SPK
   audibly played the generated `I need help` phrase.
 - MediaPipe hand tracking and faster-whisper `tiny.en` were installed on the Pi.
   The hand model loaded. Offline transcription returned `I need help.` for a
   generated audio sample.
 
+## Changed since, not yet flashed or tested
+
+- **Mega firmware**: the emergency alarm now stays on until a second long press
+  or a touch on the screen; text from the Pi is kept during an emergency or the
+  sign screen and shown afterwards; the screen has four buttons (YES, NO, LISTEN,
+  REPEAT); the camera preview was removed (the camera is only used to read signs).
+- **Pi runtime**: no more frames to the Mega; three camera errors in a row close
+  sign mode and show `Camera not available`; YES/NO touches are spoken; LISTEN
+  records until the doctor stops talking; REPEAT repeats the last phrase or
+  doctor text; the speech model is loaded once at startup.
+- The touch areas of the new buttons use the provisional calibration
+  (`TS_MINX`... in the firmware); check that each button registers.
+
 ## Not yet working or verified
 
 - The Pi received no camera frame on `/dev/ttyAMA0` at 2 Mbaud, despite the
-  reported crossed TX/RX wiring. The latest source adds USB CDC as another
+  reported crossed TX/RX wiring. The latest ESP source adds USB CDC as another
   frame transport, but **that revision has not been flashed or tested**.
+  To diagnose the UART: send `P` and expect `PONG`, try a lower baud rate first,
+  check `dtparam=uart0=on` and that no serial console uses `ttyAMA0` (on the
+  Pi 5 the debug port is `ttyAMA10`).
 - A five-second recording through the ESP microphone yielded an inaccurate
-  transcription (`Surround here.`); microphone level, timing and speech quality
-  need a recorded-sample test.
+  transcription (`Surround here.`). LISTEN now waits for speech and stops on
+  silence, but the microphone level (`MIC_GAIN = 6` on the ESP may clip) still
+  needs a recorded-sample test.
 - There are no recorded training examples or trained ASL model. The intended
   first vocabulary is YES, NO and HELP, plus an idle/non-sign class.
-- The new Pi runtime has not been started on hardware. The old
-  `hearme-preview.service` was stopped before the firmware change and remains
-  stopped. The previous USB video preview cannot run with the current ESP
-  audio firmware.
-- The touchscreen REPEAT button's new listen/transcribe behavior has not been
-  tested. The firmware now displays `LISTENING...` and emits `EVENT,REPEAT`.
+- The Pi runtime has not been started on hardware.
 
 ## Next steps
 
-1. Rebuild and flash the latest ESP firmware source, then verify its USB CDC
+1. Flash the new Mega firmware and check every screen: main screen buttons,
+   sign screen, emergency on/off with the button and with a touch.
+2. Rebuild and flash the latest ESP firmware source, then verify its USB CDC
    serial device and request one JPEG frame. If USB CDC and USB audio cannot
-   coexist on this board, diagnose the GPIO UART link or choose another camera
-   transport. Keep the prior UVC firmware binaries in
-   `~/HearMe_SeeMe/firmware/uvc/` on the Pi for restoration.
-2. Record a known spoken phrase from the onboard microphone to a WAV file,
+   coexist on this board, diagnose the GPIO UART link (see above) or choose
+   another camera transport.
+3. Record a known spoken phrase from the onboard microphone to a WAV file,
    check volume and clipping, then test offline transcription. Configure the
    USB playback volume on startup so the SPK stays audible after reboot.
-3. Use `pi/collect_on_device.py` to gather varied examples of YES, NO, HELP
+4. Use `pi/collect_on_device.py` to gather varied examples of YES, NO, HELP
    and NONE from the real camera, with hands lowered between examples. Train
    with `pi/train_signs.py` and inspect per-class validation results. Test with
    a second signer before treating the model as usable.
-4. Run `pi/hearme_runtime.py` manually. Verify short press starts preview,
-   each accepted sign shows text and plays the matching phrase, HELP long press
-   still raises the physical alarm, and REPEAT records and displays what was
-   spoken. Fix the touchscreen calibration if REPEAT does not register.
-5. Only after these hardware checks, replace the stopped preview service with
-   a service for the integrated runtime and test a reboot.
+5. Run `pi/hearme_runtime.py` manually and go through the table in the README.
+6. Only after these hardware checks, add a systemd service for the runtime
+   (`loginctl enable-linger` so it starts without a login) and test a reboot.
 
 The ESP32-S3 V1.1 Gravity `+` pin is a 3.3 V output. Keep it disconnected from
 the Pi's 3.3 V output. TX/RX and GND may remain connected; power the ESP through

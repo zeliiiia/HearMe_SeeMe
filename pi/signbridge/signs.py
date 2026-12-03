@@ -12,6 +12,7 @@ from .vision import FEATURE_DIM
 
 log = logging.getLogger(__name__)
 IDLE_LABEL = "NONE"      # optional class: hands moving but NOT signing
+MAX_FRAME_GAP_S = 0.5    # a longer pause between frames breaks a sign window
 
 
 # ---------------- features ----------------
@@ -114,12 +115,19 @@ class SignCapturer:
                 continue
             if not self._released and now < self._release_deadline:
                 continue                             # same hands still up: wait for them to leave
+            if streak and now - streak[-1][0] > MAX_FRAME_GAP_S:
+                streak = []                          # camera was paused: start over
             streak.append((now, res.features))
             if len(streak) >= self.cfg.sign_start_frames:
-                return self._collect(streak)
+                seq = self._collect(streak)
+                if seq is not None:
+                    return seq
+                streak = []                          # window broken by a pause: wait again
         return None
 
     def _collect(self, streak):
+        """Record the rest of the window. None if stopped or if the camera paused
+        (e.g. sign mode closed mid-window), so old and new frames never mix."""
         self.phase = "recording"
         t0 = streak[0][0]
         now = streak[-1][0]
@@ -130,7 +138,10 @@ class SignCapturer:
             got = self._frame()
             if got is None:
                 continue
-            now, res = got
+            last, (now, res) = now, got
+            if now - last > MAX_FRAME_GAP_S:
+                self.phase = "waiting"
+                return None
             feats.append(res.features if res else np.zeros(FEATURE_DIM, np.float32))
         self._cooldown_until = now + self.cfg.sign_cooldown_s
         self._release_deadline = self._cooldown_until + self.cfg.sign_release_wait_s

@@ -103,11 +103,14 @@ bool buzzerState = false;
 bool motorState = false;
 bool ledState = false;
 
-// The Pi sends a 160x120 RGB565 frame in acknowledged blocks.
-const uint16_t FRAME_WIDTH = 160;
-const uint16_t FRAME_HEIGHT = 120;
-const uint16_t FRAME_BLOCK_PIXELS = 1024;
-uint16_t frameBlock[FRAME_BLOCK_PIXELS];
+// Text from the Pi that arrives during an emergency or while the patient is
+// signing is kept here and shown when that mode ends.
+char pendingText[101];
+bool hasPendingText = false;
+
+// After a touch ends the emergency, ignore the screen until the finger lifts,
+// so the same touch does not also press YES/NO/LISTEN/REPEAT.
+bool touchNeedsRelease = false;
 
 // ==================================================
 // 7. TOUCHSCREEN COLOURS
@@ -284,6 +287,9 @@ void loop() {
 
     case EMERGENCY_MODE:
       runEmergencyAlarm();
+      if (screenTouched()) {
+        endEmergency();
+      }
       break;
 
     case ERROR_MODE:
@@ -293,8 +299,9 @@ void loop() {
 
 // ==================================================
 // 11. BUTTON LOGIC
-// SHORT PRESS = CAMERA
-// LONG PRESS = EMERGENCY
+// SHORT PRESS = START/STOP SIGN LANGUAGE (ASL) MODE
+// LONG PRESS  = START EMERGENCY, or STOP it if it is running
+// (the alarm keeps going after the button is released)
 // ==================================================
 
 void readButton() {
@@ -334,28 +341,21 @@ void readButton() {
           activateCameraMode();
         }
       }
-
-      // Emergency alarm stops when button is released
-      if (currentState == EMERGENCY_MODE) {
-
-        stopEmergencyAlarm();
-
-        if (screenReady) {
-          drawMainScreen();
-        }
-
-        currentState = IDLE;
-      }
     }
   }
 
-  // LONG PRESS DETECTION
+  // LONG PRESS DETECTION: toggles the emergency alarm
   if (stableButtonState == LOW &&
       !buttonWasHandled &&
       millis() - buttonPressStart >= LONG_PRESS_TIME) {
 
     buttonWasHandled = true;
-    activateEmergencyMode();
+
+    if (currentState == EMERGENCY_MODE) {
+      endEmergency();
+    } else {
+      activateEmergencyMode();
+    }
   }
 }
 
@@ -375,9 +375,7 @@ void activateCameraMode() {
 
     Serial.println("EVENT,CAMERA_STOP");
 
-    if (screenReady) {
-      drawMainScreen();
-    }
+    showPendingOrMain();
 
   } else {
 
@@ -465,6 +463,26 @@ void stopEmergencyAlarm() {
   Serial.println("EVENT,EMERGENCY_STOP");
 }
 
+// Ends the emergency (second long press or a touch on the screen).
+void endEmergency() {
+
+  stopEmergencyAlarm();
+  currentState = IDLE;
+  touchNeedsRelease = true;
+  showPendingOrMain();
+}
+
+// Show text that arrived while busy, otherwise the main screen.
+void showPendingOrMain() {
+
+  if (hasPendingText) {
+    hasPendingText = false;
+    drawTextScreen(String(pendingText));
+  } else {
+    drawMainScreen();
+  }
+}
+
 // ==================================================
 // 14. TOUCHSCREEN
 // ==================================================
@@ -483,7 +501,14 @@ void readTouchscreen() {
   pinMode(XM, OUTPUT);
   pinMode(YP, OUTPUT);
 
-  if (p.z < 10 || p.z > 1000) {
+  bool pressed = p.z >= 10 && p.z <= 1000;
+
+  if (touchNeedsRelease) {
+    if (!pressed) touchNeedsRelease = false;
+    return;
+  }
+
+  if (!pressed) {
     return;
   }
 
@@ -501,26 +526,59 @@ void readTouchscreen() {
   Serial.print(", ");
   Serial.println(y);
 
+  if (y < 175 || y > 230) {
+    return;
+  }
+
   // YES BUTTON
-  if (x >= 10 && x <= 105 && y >= 175 && y <= 230) {
+  if (x >= 7 && x <= 79) {
 
     Serial.println("EVENT,YES");
     showMessage("YES SELECTED");
   }
 
   // NO BUTTON
-  else if (x >= 112 && x <= 207 && y >= 175 && y <= 230) {
+  else if (x >= 85 && x <= 157) {
 
     Serial.println("EVENT,NO");
     showMessage("NO SELECTED");
   }
 
-  // REPEAT BUTTON
-  else if (x >= 214 && x <= 310 && y >= 175 && y <= 230) {
+  // LISTEN BUTTON: the Pi records the doctor and shows the text
+  else if (x >= 163 && x <= 235) {
 
-    Serial.println("EVENT,REPEAT");
+    Serial.println("EVENT,LISTEN");
     showMessage("LISTENING...");
   }
+
+  // REPEAT BUTTON: the Pi repeats the last phrase or doctor text
+  else if (x >= 241 && x <= 313) {
+
+    Serial.println("EVENT,REPEAT");
+  }
+}
+
+// Any touch on the screen (used to end the emergency alarm).
+bool screenTouched() {
+
+  if (!screenReady) return false;
+
+  if (millis() - previousTouchMillis < 150) {
+    return false;
+  }
+
+  TSPoint p = ts.getPoint();
+
+  // Restore touchscreen shared pins
+  pinMode(XM, OUTPUT);
+  pinMode(YP, OUTPUT);
+
+  if (p.z < 10 || p.z > 1000) {
+    return false;
+  }
+
+  previousTouchMillis = millis();
+  return true;
 }
 
 // ==================================================
@@ -535,11 +593,28 @@ void readSerialCommands() {
   String command = Serial.readStringUntil('\n');
 
   command.trim();
+
   if (command.startsWith("TEXT:")) {
+
+    // Never interrupt the alarm or the patient's signing: keep the text
+    // and show it when that mode ends.
+    if (currentState == EMERGENCY_MODE || currentState == CAMERA_MODE) {
+
+      command.substring(5).toCharArray(pendingText, sizeof(pendingText));
+      hasPendingText = true;
+      Serial.println("TEXT_QUEUED");
+
+      if (currentState == CAMERA_MODE) {
+        drawMessageWaiting();
+      }
+      return;
+    }
+
     currentState = IDLE;
     drawTextScreen(command.substring(5));
     return;
   }
+
   command.toUpperCase();
 
   if (command == "CAMERA_START") {
@@ -548,9 +623,11 @@ void readSerialCommands() {
 
   else if (command == "CAMERA_STOP") {
 
-    currentState = IDLE;
-
-    if (screenReady) drawMainScreen();
+    // Only leaves sign language mode; ignored during an emergency.
+    if (currentState == CAMERA_MODE) {
+      currentState = IDLE;
+      showPendingOrMain();
+    }
   }
 
   else if (command == "YES") {
@@ -561,7 +638,7 @@ void readSerialCommands() {
     showMessage("NO SELECTED");
   }
 
-  else if (command == "REPEAT") {
+  else if (command == "LISTEN") {
     showMessage("LISTENING...");
   }
 
@@ -569,40 +646,6 @@ void readSerialCommands() {
 
     Serial.print("CURRENT STATE: ");
     Serial.println(currentState);
-  }
-
-  else if (command == "FRAME") {
-    receiveCameraFrame();
-  }
-}
-
-void receiveCameraFrame() {
-  if (currentState != CAMERA_MODE || !screenReady) {
-    Serial.println("NO_CAM");
-    return;
-  }
-
-  tft.setAddrWindow(80, 60, 239, 179);
-  Serial.println("READY");
-  bool first = true;
-  for (uint16_t pixels = 0; pixels < FRAME_WIDTH * FRAME_HEIGHT;
-       pixels += FRAME_BLOCK_PIXELS) {
-    uint16_t remaining = FRAME_WIDTH * FRAME_HEIGHT - pixels;
-    uint16_t blockPixels = remaining < FRAME_BLOCK_PIXELS ? remaining : FRAME_BLOCK_PIXELS;
-    size_t blockBytes = (size_t)blockPixels * sizeof(uint16_t);
-    size_t count = Serial.readBytes((char *)frameBlock, blockBytes);
-    if (count != blockBytes) {
-      Serial.println("FRAME_ERROR");
-      return;
-    }
-    tft.pushColors(frameBlock, blockPixels, first);
-    first = false;
-    readButton();
-    if (currentState != CAMERA_MODE) {
-      Serial.println("STOP");
-      return;
-    }
-    Serial.println("ACK");
   }
 }
 
@@ -660,30 +703,44 @@ void drawMainScreen() {
   tft.setCursor(65, 45);
   tft.print("How can we help you?");
 
-  // Camera area
+  // How to use the device (the camera is not shown on screen)
   tft.drawRoundRect(15, 65, 290, 95, 8, WHITE);
 
-  tft.setCursor(110, 105);
-  tft.print("CAMERA PREVIEW");
+  tft.setCursor(67, 95);
+  tft.print("Short press: sign to the camera");
+
+  tft.setCursor(94, 115);
+  tft.print("Hold button: emergency");
+
+  tft.setCursor(55, 135);
+  tft.print("Touch LISTEN when the doctor speaks");
+
+  // Four 72 px buttons: YES, NO, LISTEN, REPEAT
+  // (touch areas in readTouchscreen use the same x ranges)
 
   // YES
-  tft.fillRoundRect(10, 180, 95, 50, 8, GREEN);
+  tft.fillRoundRect(7, 180, 72, 50, 8, GREEN);
   tft.setTextColor(BLACK);
   tft.setTextSize(2);
-  tft.setCursor(38, 197);
+  tft.setCursor(25, 197);
   tft.print("YES");
 
   // NO
-  tft.fillRoundRect(112, 180, 95, 50, 8, RED);
+  tft.fillRoundRect(85, 180, 72, 50, 8, RED);
   tft.setTextColor(WHITE);
-  tft.setCursor(145, 197);
+  tft.setCursor(109, 197);
   tft.print("NO");
 
-  // REPEAT
-  tft.fillRoundRect(214, 180, 96, 50, 8, LIGHT_BLUE);
+  // LISTEN
+  tft.fillRoundRect(163, 180, 72, 50, 8, CYAN);
   tft.setTextColor(BLACK);
   tft.setTextSize(1);
-  tft.setCursor(237, 200);
+  tft.setCursor(181, 200);
+  tft.print("LISTEN");
+
+  // REPEAT
+  tft.fillRoundRect(241, 180, 72, 50, 8, LIGHT_BLUE);
+  tft.setCursor(259, 200);
   tft.print("REPEAT");
 }
 
@@ -700,15 +757,33 @@ void drawCameraScreen() {
   tft.setTextColor(WHITE);
   tft.setTextSize(2);
 
-  tft.setCursor(65, 15);
-  tft.print("ASL CAMERA");
+  tft.setCursor(82, 15);
+  tft.print("SIGN LANGUAGE");
 
-  tft.drawRoundRect(75, 55, 170, 130, 6, WHITE);
-  tft.fillRect(80, 60, FRAME_WIDTH, FRAME_HEIGHT, BLACK);
+  // The camera is only used by the Pi to read signs; no video here.
+  tft.setTextSize(4);
+  tft.setCursor(64, 85);
+  tft.print("SIGN NOW");
+
+  tft.setTextSize(2);
+  tft.setCursor(70, 135);
+  tft.print("YES, NO or HELP");
 
   tft.setTextSize(1);
-  tft.setCursor(50, 200);
+  tft.setCursor(76, 200);
   tft.print("Press button again to return");
+}
+
+// Footer on the sign screen: text from the Pi is waiting.
+void drawMessageWaiting() {
+
+  if (!screenReady) return;
+
+  tft.fillRect(0, 195, 320, 20, DARK_BLUE);
+  tft.setTextColor(WHITE);
+  tft.setTextSize(1);
+  tft.setCursor(61, 200);
+  tft.print("New message: press button to read");
 }
 
 // ==================================================
@@ -733,7 +808,7 @@ void drawEmergencyScreen() {
 
   tft.setTextSize(1);
   tft.setCursor(45, 170);
-  tft.print("Release button to stop");
+  tft.print("Touch screen or hold button to stop");
 }
 
 // ==================================================
