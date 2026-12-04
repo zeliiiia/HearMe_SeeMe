@@ -1,0 +1,15 @@
+# Python packages for the Pi runtime and the laptop version.
+#
+# TODO: pin the exact versions installed on the Pi (run `pip freeze` there and
+# copy the matching lines here). A signs.joblib trained with one scikit-learn
+# version may not load with another, so until this is pinned, train the
+# classifier on the Pi itself (collect_on_device.py + train_signs.py).
+numpy
+opencv-python
+pyserial
+mediapipe
+scikit-learn
+joblib
+sounddevice
+faster-whisper
+requests        # only for the optional cloud speech-to-text (stt.CloudTranscriber)

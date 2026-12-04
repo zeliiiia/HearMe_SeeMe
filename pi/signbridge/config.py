@@ -39,3 +39,6 @@ class PhraseBook:
 
     def by_id(self, pid: int) -> Phrase:
         return self._by_id[pid]
+
+    def keys(self) -> list[str]:
+        return list(self._by_key)

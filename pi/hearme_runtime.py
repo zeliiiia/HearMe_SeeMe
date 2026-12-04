@@ -1,9 +1,13 @@
 """Pi runtime: ESP camera (sign reading) and USB audio, Mega screen and buttons.
 
   Short press of the Mega button -> sign language mode: the Pi reads YES / NO /
-                                    HELP signs from the camera. Nothing is shown
-                                    on the screen; the camera is only an input.
-  Long press                     -> emergency alarm (handled by the Mega alone).
+                                    HELP signs from the camera. Each recognised
+                                    sign is shown and said, and the mode stays on
+                                    until the button is pressed again or no hands
+                                    are seen for 60 s. The camera image itself is
+                                    never shown; the camera is only an input.
+  Long press                     -> emergency alarm (handled by the Mega alone;
+                                    the HELP sign only says "I need help").
   YES / NO (touch)               -> show the phrase and say it out loud.
   LISTEN (touch)                 -> record the doctor until they stop talking,
                                     then show what they said.
@@ -33,8 +37,8 @@ from signbridge.vision import HandTracker
 from uart_camera import UartCamera
 
 ROOT = Path(__file__).parent
-SPOKEN_KEYS = {"YES", "NO", "HELP"}   # keys that have a WAV in pi/audio/
 CAMERA_MAX_FAILURES = 3               # consecutive read errors before giving up
+SIGN_IDLE_TIMEOUT_S = 60.0            # close sign mode after this long without hands
 
 # LISTEN: wait up to 8 s for the doctor to start, stop after 1 s of silence,
 # never record more than 15 s.
@@ -125,10 +129,9 @@ def audio_device(direction):
 _speak_lock = threading.Lock()
 
 
-def speak_wav(key, playing):
-    """Play pi/audio/<key>.wav on the ESP speaker; `playing` is set meanwhile."""
+def speak_wav(path, playing):
+    """Play a 16-bit WAV on the ESP speaker; `playing` is set meanwhile."""
     import sounddevice as sd
-    path = ROOT / "audio" / f"{key.lower()}.wav"
     with wave.open(str(path), "rb") as wav:
         rate = wav.getframerate()
         channels = wav.getnchannels()
@@ -144,19 +147,28 @@ def speak_wav(key, playing):
             playing.clear()
 
 
-def display_text(port, text):
+def send_line(port, command, text):
+    """Send `command:` + text (one line, at most 100 characters) to the Mega."""
     clean = " ".join(text.replace("\n", " ").split())[:100]
-    port.write(("TEXT:" + clean + "\n").encode("utf-8"))
+    port.write((command + ":" + clean + "\n").encode("utf-8"))
+
+
+def display_text(port, text):
+    """Text screen with BACK. The Mega keeps it for later during the emergency
+    or the sign screen."""
+    send_line(port, "TEXT", text)
 
 
 class Runtime:
     """Reacts to Mega events, recognised signs and finished transcriptions."""
 
-    def __init__(self, port, feed, phrases, events, stt, mic):
-        self.port, self.feed, self.phrases = port, feed, phrases
-        self.events, self.stt, self.mic = events, stt, mic
+    def __init__(self, port, feed, listener, phrases, events, stt, mic):
+        self.port, self.feed, self.listener = port, feed, listener
+        self.phrases, self.events, self.stt, self.mic = phrases, events, stt, mic
+        self.spoken_keys = set(phrases.keys())   # phrases with a WAV
         self.results = queue.Queue()     # ("doctor" | "error", text)
         self.signing = False             # sign language mode is on
+        self.signing_since = 0.0
         self.last = None                 # ("phrase", key) or ("doctor", text), for REPEAT
         self.listening = threading.Event()
         self.playing = threading.Event()
@@ -164,6 +176,7 @@ class Runtime:
     # ---- sign language mode ------------------------------------------------
     def start_signing(self):
         self.signing = True
+        self.signing_since = time.monotonic()
         self.feed.start_signing()
 
     def stop_signing(self, tell_mega):
@@ -172,13 +185,29 @@ class Runtime:
         self.signing = False
         self.feed.stop_signing()
 
+    def check_sign_timeout(self):
+        if not self.signing:
+            return
+        last_seen = max(self.signing_since, self.listener.capturer.last_hands)
+        if time.monotonic() - last_seen >= SIGN_IDLE_TIMEOUT_S:
+            print(f"Sign mode closed: no hands for {SIGN_IDLE_TIMEOUT_S:.0f} s", flush=True)
+            self.stop_signing(tell_mega=True)
+
     # ---- outputs -------------------------------------------------------------
+    def show(self, text):
+        """On the sign screen while signing (mode stays on), else the text screen."""
+        if self.signing:
+            send_line(self.port, "SIGN", text)
+        else:
+            display_text(self.port, text)
+
     def say(self, key):
-        """Show a phrase and say it (YES/NO touch or a recognised sign)."""
-        self.stop_signing(tell_mega=True)   # CAMERA_STOP goes before the text
+        """Show a phrase and say it (YES/NO touch, REPEAT or a recognised sign)."""
+        phrase = self.phrases.by_key(key)
         self.last = ("phrase", key)
-        display_text(self.port, self.phrases.by_key(key).text)
-        threading.Thread(target=speak_wav, args=(key, self.playing), daemon=True).start()
+        self.show(phrase.text)
+        threading.Thread(target=speak_wav, args=(ROOT / phrase.audio, self.playing),
+                         daemon=True).start()
 
     def listen(self):
         if self.listening.is_set():
@@ -207,13 +236,11 @@ class Runtime:
 
     def repeat(self):
         if self.last is None:
-            self.stop_signing(tell_mega=True)
-            display_text(self.port, "Nothing to repeat yet")
+            self.show("Nothing to repeat yet")
         elif self.last[0] == "phrase":
             self.say(self.last[1])
         else:
-            self.stop_signing(tell_mega=True)
-            display_text(self.port, self.last[1])
+            self.show(self.last[1])
 
     # ---- inputs --------------------------------------------------------------
     def on_mega_line(self, line):
@@ -229,6 +256,8 @@ class Runtime:
             self.repeat()
 
     def poll(self):
+        self.check_sign_timeout()
+
         if self.feed.error:
             print(f"Camera not available: {self.feed.error}", flush=True)
             self.feed.error = None
@@ -240,10 +269,10 @@ class Runtime:
         except queue.Empty:
             event = None
         if (event and self.signing and event.type == EventType.SIGN
-                and event.payload[0] in SPOKEN_KEYS):
+                and event.payload[0] in self.spoken_keys):
             key, confidence = event.payload
             print(f"ASL {key}: {confidence:.0%}", flush=True)
-            self.say(key)
+            self.say(key)                    # sign mode stays on
 
         try:
             kind, text = self.results.get_nowait()
@@ -251,7 +280,7 @@ class Runtime:
             return
         if kind == "doctor":
             self.last = ("doctor", text)
-        display_text(self.port, text)
+        display_text(self.port, text)        # waits on the Mega if the patient is signing
 
 
 def main():
@@ -279,7 +308,7 @@ def main():
         with serial.Serial(find_one(MEGA_GLOB), 1_000_000, timeout=0.05,
                            write_timeout=3) as port:
             wait_for(port, {"SYSTEM READY"}, 15)
-            runtime = Runtime(port, feed, phrases, events, stt, mic)
+            runtime = Runtime(port, feed, listener, phrases, events, stt, mic)
             print("Ready: short press = signs, LISTEN = doctor, REPEAT = repeat",
                   flush=True)
             while True:

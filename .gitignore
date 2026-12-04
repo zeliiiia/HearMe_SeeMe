@@ -6,3 +6,12 @@
 *.bak
 __pycache__/
 *.pyc
+
+# MediaPipe hand model (~8 MB): downloaded on the Pi, see README.
+# Sign data (pi/data/signs/) and the trained classifier (pi/models/signs.joblib)
+# ARE committed, so the whole group uses the same model.
+pi/models/hand_landmarker.task
+
+# Python environments
+.venv/
+venv/
