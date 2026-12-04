@@ -85,6 +85,7 @@ class SignCapturer:
         self._cooldown_until = 0.0
         self._release_deadline = 0.0
         self._released = True
+        self.last_hands = 0.0      # clock() of the last frame with hands (idle timeout)
 
     def _frame(self):
         frame = self.camera.read()
@@ -93,6 +94,8 @@ class SignCapturer:
             return None
         now = self.clock()
         res = self.tracker.process(frame)
+        if res is not None:
+            self.last_hands = now
         if self.on_frame:
             self.on_frame(frame, res, self.phase)
         return now, res
