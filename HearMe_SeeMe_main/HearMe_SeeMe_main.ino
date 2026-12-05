@@ -54,6 +54,7 @@ enum SystemState {
   WELCOME,
   IDLE,
   CAMERA_MODE,
+  TEXT_MODE,        // a message from the Pi is on screen, with a BACK button
   EMERGENCY_MODE,
   ERROR_MODE
 };
@@ -108,9 +109,14 @@ bool ledState = false;
 char pendingText[101];
 bool hasPendingText = false;
 
-// After a touch ends the emergency, ignore the screen until the finger lifts,
-// so the same touch does not also press YES/NO/LISTEN/REPEAT.
+// After a touch ends the emergency or presses BACK, ignore the screen until the
+// finger lifts, so the same touch does not also press YES/NO/LISTEN/REPEAT.
 bool touchNeedsRelease = false;
+
+// Serial line from the Pi, collected without blocking the loop
+// ("TEXT:" + up to 100 characters fits).
+char rxLine[110];
+uint8_t rxLen = 0;
 
 // ==================================================
 // 7. TOUCHSCREEN COLOURS
@@ -132,7 +138,6 @@ bool touchNeedsRelease = false;
 void setup() {
 
   Serial.begin(1000000);
-  Serial.setTimeout(1500);
 
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 
@@ -162,8 +167,9 @@ void startupChecks() {
 
   Serial.println("\nSTARTING SYSTEM SELF-CHECK...");
 
-  // Check button input
-  Serial.print("Button input: ");
+  // Check button input: it must be released (HIGH) at startup. A button stuck
+  // LOW would start the emergency alarm by itself 1.5 s after power-on.
+  Serial.println("Button input:");
 
   bool buttonOK = false;
 
@@ -175,14 +181,14 @@ void startupChecks() {
 
     pinMode(BUTTON_PIN, INPUT_PULLUP);
 
-    if (digitalRead(BUTTON_PIN) == HIGH ||
-        digitalRead(BUTTON_PIN) == LOW) {
+    if (digitalRead(BUTTON_PIN) == HIGH) {
 
       buttonOK = true;
-      Serial.println("INPUT AVAILABLE");
+      Serial.println("RELEASED");
       break;
     }
 
+    Serial.println("PRESSED");
     delay(100);
   }
 
@@ -227,7 +233,7 @@ void startupChecks() {
   if (buttonOK) {
     Serial.println("Button: OK");
   } else {
-    Serial.println("Button: WARNING");
+    Serial.println("Button: WARNING (pressed or stuck)");
   }
 
   if (screenReady) {
@@ -282,7 +288,11 @@ void loop() {
       break;
 
     case CAMERA_MODE:
-      readTouchscreen();
+      // The sign screen has no touch buttons: only the button leaves it.
+      break;
+
+    case TEXT_MODE:
+      readTouchscreen();   // only BACK is active here
       break;
 
     case EMERGENCY_MODE:
@@ -477,10 +487,24 @@ void showPendingOrMain() {
 
   if (hasPendingText) {
     hasPendingText = false;
-    drawTextScreen(String(pendingText));
+    showText(String(pendingText));
   } else {
+    currentState = IDLE;
     drawMainScreen();
   }
+}
+
+// Text screen with a BACK button (doctor speech, a phrase or a notice).
+void showText(const String &message) {
+
+  if (!screenReady) {
+    currentState = IDLE;
+    Serial.println("TEXT_OK");
+    return;
+  }
+
+  currentState = TEXT_MODE;
+  drawTextScreen(message);
 }
 
 // ==================================================
@@ -525,6 +549,17 @@ void readTouchscreen() {
   Serial.print(x);
   Serial.print(", ");
   Serial.println(y);
+
+  // Text screen: only the BACK button (x 110-210, y 185-230) is active.
+  if (currentState == TEXT_MODE) {
+
+    if (x >= 110 && x <= 210 && y >= 185 && y <= 230) {
+      currentState = IDLE;
+      touchNeedsRelease = true;   // the main buttons appear under the finger
+      drawMainScreen();
+    }
+    return;
+  }
 
   if (y < 175 || y > 230) {
     return;
@@ -582,17 +617,42 @@ bool screenTouched() {
 }
 
 // ==================================================
-// 15. SERIAL COMMUNICATION
-// FUTURE PYTHON INTERFACE
+// 15. SERIAL COMMUNICATION WITH THE RASPBERRY PI
 // ==================================================
 
+// Collects characters as they arrive and handles each complete line, so a
+// half-received line never blocks the loop (or the alarm rhythm).
 void readSerialCommands() {
 
-  if (!Serial.available()) return;
+  while (Serial.available()) {
 
-  String command = Serial.readStringUntil('\n');
+    char c = Serial.read();
+
+    if (c == '\n') {
+      rxLine[rxLen] = '\0';
+      rxLen = 0;
+      handleCommand(String(rxLine));
+    } else if (c != '\r' && rxLen < sizeof(rxLine) - 1) {
+      rxLine[rxLen++] = c;
+    }
+  }
+}
+
+void handleCommand(String command) {
 
   command.trim();
+
+  // A recognised sign: shown on the sign screen without leaving it.
+  // Outside sign mode it is handled like TEXT: below.
+  if (command.startsWith("SIGN:")) {
+
+    if (currentState == CAMERA_MODE) {
+      drawSignResult(command.substring(5));
+      return;
+    }
+
+    command = String("TEXT:") + command.substring(5);
+  }
 
   if (command.startsWith("TEXT:")) {
 
@@ -610,8 +670,7 @@ void readSerialCommands() {
       return;
     }
 
-    currentState = IDLE;
-    drawTextScreen(command.substring(5));
+    showText(command.substring(5));
     return;
   }
 
@@ -625,7 +684,6 @@ void readSerialCommands() {
 
     // Only leaves sign language mode; ignored during an emergency.
     if (currentState == CAMERA_MODE) {
-      currentState = IDLE;
       showPendingOrMain();
     }
   }
@@ -770,8 +828,34 @@ void drawCameraScreen() {
   tft.print("YES, NO or HELP");
 
   tft.setTextSize(1);
+  tft.setCursor(64, 180);
+  tft.print("Closes after 1 min without hands");
+
   tft.setCursor(76, 200);
   tft.print("Press button again to return");
+}
+
+// A recognised sign, drawn in the middle of the sign screen. Sign mode stays
+// on, so the patient can sign the next phrase.
+void drawSignResult(const String &phrase) {
+
+  if (!screenReady) return;
+
+  tft.fillRect(0, 60, 320, 115, DARK_BLUE);   // y 60-175: between title and notice
+
+  tft.setTextColor(CYAN);
+  tft.setTextSize(2);
+  tft.setCursor(20, 70);
+  tft.print("You said:");
+
+  tft.setTextColor(WHITE);
+  drawWrapped(phrase, 20, 100, 306, 158, 3);
+
+  tft.setTextSize(1);
+  tft.setCursor(73, 163);
+  tft.print("Sign again for another phrase");
+
+  Serial.println("SIGN_OK");
 }
 
 // Footer on the sign screen: text from the Pi is waiting.
@@ -830,27 +914,75 @@ void showMessage(const char* message) {
   Serial.println(message);
 }
 
-// Text from the Raspberry Pi: doctor speech or a recognised sign.
+// Text from the Raspberry Pi: doctor speech, a phrase or a notice.
+// Size 2 text (5 lines of 24 characters) above a BACK button.
 void drawTextScreen(const String &message) {
+
   if (!screenReady) return;
+
   tft.fillScreen(DARK_BLUE);
   tft.setTextColor(WHITE);
   tft.setTextSize(2);
   tft.setCursor(12, 12);
   tft.print("Hear Me, See Me");
   tft.drawFastHLine(12, 42, 296, LIGHT_BLUE);
-  tft.setTextSize(3);
-  int x = 14, y = 64;
-  for (unsigned int i = 0; i < message.length() && y < 220; i++) {
-    char ch = message[i];
-    if (ch == '\n' || x > 290) { x = 14; y += 30; }
-    if (ch != '\n') {
-      tft.setCursor(x, y);
-      tft.print(ch);
-      x += 18;
+
+  drawWrapped(message, 14, 56, 306, 180, 2);
+
+  // BACK (touch area in readTouchscreen: x 110-210, y 185-230)
+  tft.fillRoundRect(110, 185, 100, 45, 8, LIGHT_BLUE);
+  tft.setTextColor(BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(136, 200);
+  tft.print("BACK");
+
+  Serial.println("TEXT_OK");
+}
+
+// Prints `message` word by word between x0 and xMax, starting at y0, for as
+// many lines as fit above yMax. Words longer than a line are split.
+void drawWrapped(const String &message, int x0, int y0, int xMax, int yMax,
+                 uint8_t size) {
+
+  const int charW = 6 * size;
+  const int charH = 8 * size;
+  const int lineH = charH + 6;
+  const int cols = (xMax - x0) / charW;
+
+  int col = 0;
+  int y = y0;
+  unsigned int i = 0;
+
+  tft.setTextSize(size);
+
+  while (i < message.length()) {
+
+    while (i < message.length() && message[i] == ' ') i++;
+
+    unsigned int end = i;
+    while (end < message.length() && message[end] != ' ') end++;
+
+    int len = end - i;
+    if (len == 0) break;
+
+    if (col > 0 && col + 1 + len > cols) {
+      col = 0;                       // word does not fit: next line
+      y += lineH;
+    } else if (col > 0) {
+      col++;                         // space between words
+    }
+
+    for (; i < end; i++) {
+      if (col >= cols) {
+        col = 0;
+        y += lineH;
+      }
+      if (y + charH > yMax) return;  // no more room
+      tft.setCursor(x0 + col * charW, y);
+      tft.print(message[i]);
+      col++;
     }
   }
-  Serial.println("TEXT_OK");
 }
 
 // ==================================================

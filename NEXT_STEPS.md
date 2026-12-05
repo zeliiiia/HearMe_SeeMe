@@ -25,8 +25,16 @@ This is work in progress. Do not start `pi/hearme_runtime.py` as a service yet.
   sign mode and show `Camera not available`; YES/NO touches are spoken; LISTEN
   records until the doctor stops talking; REPEAT repeats the last phrase or
   doctor text; the speech model is loaded once at startup.
-- The touch areas of the new buttons use the provisional calibration
+- **Round 2**: sign mode stays on after a sign (new `SIGN:` command draws the
+  phrase on the sign screen) and closes after 60 s without hands; text screens
+  have their own state with a BACK button and word-wrapped size 2 text; the
+  sign screen ignores touches; the startup button check now fails if the
+  button is pressed or stuck; serial lines are read without blocking; the
+  phrase list is YES, NO and HELP, with their WAV paths in `phrases.json`.
+- The touch areas of the buttons (and BACK) use the provisional calibration
   (`TS_MINX`... in the firmware); check that each button registers.
+- `pi/requirements.txt` lists the packages without versions: run `pip freeze`
+  on the Pi and pin them.
 
 ## Not yet working or verified
 
@@ -47,13 +55,15 @@ This is work in progress. Do not start `pi/hearme_runtime.py` as a service yet.
 ## Next steps
 
 1. Flash the new Mega firmware and check every screen: main screen buttons,
-   sign screen, emergency on/off with the button and with a touch.
+   sign screen (send `SIGN:Yes` from a serial monitor), text screen and BACK
+   (send `TEXT:Hello`), emergency on/off with the button and with a touch.
 2. Rebuild and flash the latest ESP firmware source, then verify its USB CDC
    serial device and request one JPEG frame. If USB CDC and USB audio cannot
    coexist on this board, diagnose the GPIO UART link (see above) or choose
    another camera transport.
 3. Record a known spoken phrase from the onboard microphone to a WAV file,
-   check volume and clipping, then test offline transcription. Configure the
+   check volume and clipping (if the peaks hit the maximum, lower `MIC_GAIN`
+   on the ESP from 6 to 3 or 4), then test offline transcription. Configure the
    USB playback volume on startup so the SPK stays audible after reboot.
 4. Use `pi/collect_on_device.py` to gather varied examples of YES, NO, HELP
    and NONE from the real camera, with hands lowered between examples. Train
