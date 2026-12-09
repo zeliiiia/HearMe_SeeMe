@@ -7,9 +7,15 @@
 
 // DFRobot DFR1154 V1.1: OV3660, PDM microphone and MAX98357 speaker.
 // USB carries mono 16 kHz audio in both directions. GPIO43/44 UART carries
-// requested JPEG frames to the Raspberry Pi at 2 Mbaud.
+// requested JPEG frames to the Raspberry Pi at 921600 baud; the same frames are
+// also served over USB CDC (preferred: no extra wiring).
+//
+// Arduino IDE board settings (ESP32S3 Dev Module):
+//   USB Mode: USB-OTG (TinyUSB)   USB CDC On Boot: Disabled
+//   PSRAM: OPI PSRAM              Flash Size: 16MB
+// To flash: hold BOOT, press RST, release BOOT, then upload.
 static constexpr int RATE = 16000;
-static constexpr int UART_BAUD = 2000000;
+static constexpr int UART_BAUD = 921600;  // must match pi/uart_camera.py
 static constexpr int MIC_GAIN = 6;
 static constexpr int LED_PIN = 3;
 
