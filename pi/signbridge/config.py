@@ -15,7 +15,7 @@ class Phrase:
 @dataclass(frozen=True)
 class Settings:
     max_init_retries: int = 3        # flowchart fix: no infinite init loop
-    sign_confidence: float = 0.70    # used in step 3
+    sign_confidence: float = 0.60    # ExtraTrees vote share needed to accept a sign
     stt_timeout_s: float = 5.0       # used in step 2
     silence_end_s: float = 1.0       # used in step 2
     sign_window_s: float = 1.0       # how long we watch a sign once hands appear
