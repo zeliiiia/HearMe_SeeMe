@@ -40,6 +40,9 @@ TouchScreen ts = TouchScreen(XP, YP, XM, YM, 300);
 // PROVISIONAL VALUES - MUST BE CALIBRATED
 // ==================================================
 
+// true = screen turned 180 degrees (image and touch). false = original.
+const bool SCREEN_FLIPPED = true;
+
 const int TS_MINX = 120;
 const int TS_MAXX = 900;
 const int TS_MINY = 70;
@@ -209,7 +212,7 @@ void startupChecks() {
         screenID != 0x0000) {
 
       tft.begin(screenID);
-      tft.setRotation(1);
+      tft.setRotation(SCREEN_FLIPPED ? 3 : 1);
 
       screenReady = true;
 
@@ -541,6 +544,11 @@ void readTouchscreen() {
   // PROVISIONAL TOUCH MAPPING
   int x = map(p.y, TS_MINY, TS_MAXY, 0, tft.width());
   int y = map(p.x, TS_MINX, TS_MAXX, 0, tft.height());
+
+  if (SCREEN_FLIPPED) {             // screen turned 180 degrees: mirror the touch too
+    x = tft.width() - 1 - x;
+    y = tft.height() - 1 - y;
+  }
 
   x = constrain(x, 0, tft.width() - 1);
   y = constrain(y, 0, tft.height() - 1);

@@ -1,6 +1,6 @@
 """Quick live test of the recorded movement signs, shown on the Mega screen.
 
-Trains an ExtraTrees model on data/signs at startup (a few seconds), then loops:
+Uses models/signs.joblib (run train_signs.py first), then loops:
 do a sign, lower hands -> the Mega shows the guess and its confidence.
 Do not run hearme_runtime.py at the same time. Ctrl+C to stop.
 """
@@ -12,11 +12,10 @@ from pathlib import Path
 
 import numpy as np
 import serial
-from sklearn.ensemble import ExtraTreesClassifier
 
 from mega_link import MEGA_GLOB, wait_for
 from signbridge.config import Settings
-from signbridge.signs import SignCapturer, vectorize
+from signbridge.signs import MIN_VISIBLE, SignCapturer, SignClassifier, vectorize, visibility
 from signbridge.vision import HandTracker
 from live_view import ReconnectingCamera
 
@@ -50,20 +49,8 @@ class Status:
         sys.stdout.flush()
 
 
-def train():
-    seqs, labels = [], []
-    for d in sorted((ROOT / "data" / "signs").iterdir()):
-        for f in d.glob("*.npy"):
-            seqs.append(np.load(f))
-            labels.append(d.name)
-    model = ExtraTreesClassifier(500, random_state=0, n_jobs=-1)
-    model.fit(np.stack([vectorize(s) for s in seqs]), labels)
-    print(f"Trained on {len(seqs)} examples", flush=True)
-    return model
-
-
 def main():
-    model = train()
+    model = SignClassifier.load(ROOT / "models" / "signs.joblib").pipeline
     tracker = HandTracker(ROOT / "models" / "hand_landmarker.task")
     camera = ReconnectingCamera()
     mega = glob.glob(MEGA_GLOB)[0]
@@ -81,6 +68,11 @@ def main():
                 seq = cap.next_window()
                 if seq is None:
                     break
+                seen = visibility(seq)
+                if seen < MIN_VISIBLE:
+                    print(f"\n-> hand visible in only {seen:.0%} of frames: ignored", flush=True)
+                    show(port, "? (mao pouco visivel)")
+                    continue
                 proba = model.predict_proba(vectorize(seq)[None])[0]
                 i = int(np.argmax(proba))
                 label, conf = str(model.classes_[i]), float(proba[i])
