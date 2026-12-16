@@ -15,3 +15,9 @@ pi/models/hand_landmarker.task
 # Python environments
 .venv/
 venv/
+
+# Google gesture model (~8 MB, downloaded: see signbridge/gestures.py) and our
+# trained sign model (~45 MB, rebuilt in seconds with pi/train_poses.py from the
+# committed recordings in pi/data/poses.npz).
+pi/models/gesture_recognizer.task
+pi/models/poses.joblib

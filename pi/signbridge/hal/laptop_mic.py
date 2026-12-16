@@ -25,6 +25,12 @@ def _to_wav(frames) -> bytes:
     return buf.getvalue()
 
 
+def _rms(x) -> float:
+    """Loudness without the constant offset some mics add (the ESP mic sits at ~0.24)."""
+    x = x - x.mean()
+    return float(np.sqrt(np.mean(x ** 2)))
+
+
 class LaptopMic(Microphone):
     name = "microphone"
 
@@ -51,7 +57,7 @@ class LaptopMic(Microphone):
             self._calibrate(stream)
 
     def _calibrate(self, stream):
-        noise = [float(np.sqrt(np.mean(stream.read(FRAME)[0] ** 2))) for _ in range(16)]
+        noise = [_rms(stream.read(FRAME)[0][:, 0]) for _ in range(16)]
         self.threshold = max(np.mean(noise) * 3.0, 0.01)
 
     def wait_and_record(self, stop, silence_s, max_s=20.0, start_timeout_s=None):
@@ -65,7 +71,8 @@ class LaptopMic(Microphone):
             frames, speaking, loud, quiet, waited = [], False, 0, 0, 0
             while not stop.is_set():
                 x = stream.read(FRAME)[0][:, 0]
-                rms = float(np.sqrt(np.mean(x ** 2)))
+                x = x - x.mean()
+                rms = _rms(x)
                 if not speaking:
                     waited += 1
                     if start_timeout_s and waited * FRAME_S >= start_timeout_s:

@@ -71,6 +71,15 @@ class LocalTranscriber(Transcriber):
         text = " ".join(s.text.strip() for s in segments).strip()
         return text or None
 
+    def transcribe_audio(self, audio, prompt=None):
+        """Float32 16 kHz mono samples -> text ('' if nothing). Used live, so it
+        skips the VAD filter and keeps the search small for speed."""
+        segments, _ = self.model.transcribe(audio, language=self.language,
+                                            beam_size=1, vad_filter=False,
+                                            condition_on_previous_text=False,
+                                            initial_prompt=prompt)
+        return " ".join(s.text.strip() for s in segments).strip()
+
 
 class FakeTranscriber(Transcriber):
     def __init__(self, text="Please go to Room 2"):
