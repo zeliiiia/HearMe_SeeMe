@@ -2,6 +2,39 @@
 
 This is work in progress. Do not start `pi/hearme_runtime.py` as a service yet.
 
+## Sign recognition: WORK IN PROGRESS (2026-12-09)
+
+Working on the hardware:
+- Camera frames now reach the Pi over the ESP's **USB-C cable** (USB CDC),
+  which also carries the audio. `pi/uart_camera.py` finds the ESP by
+  `/dev/serial/by-id/usb-*HearMeSeeMe*` and only falls back to `/dev/ttyAMA0`.
+  `python3 camera_check.py`: PONG, ~28 fps, hand found in 92% of frames.
+- The GPIO UART link (`/dev/ttyAMA0`) never answered at any baud rate,
+  probably wiring. Not needed while USB works. Baud lowered to 921600.
+- ESP firmware is flashed from the Pi with `arduino-cli` (board settings at the
+  top of the `.ino`). Hold BOOT, press RST, release BOOT, then upload.
+- The old `hearme-preview` user service was disabled on the Pi.
+
+Not good enough yet:
+- Recorded movement signs in `pi/data/signs/` (YES 44, NO/HELP/NONE 60 each).
+  Cross-validated accuracy: 72% with the SVM, 78% with ExtraTrees. Live
+  confidence is mostly 30-60%; NO and HELP sometimes reach 65-83%.
+- Main cause: MediaPipe loses the moving hand in 30-45% of the frames of a
+  sign window, and windows are only ~1 s (~14 frames). Left/right hand
+  labels also swap.
+- The ESP dropped off USB twice during tests (13:58, 14:32); check the cable.
+
+Tools added:
+- `pi/sign_test.py`: trains ExtraTrees at startup and shows each guess on the
+  Mega screen (>= 60% and not NONE), with a live status line in the terminal.
+- `pi/live_view.py`: browser view of the camera with hand points
+  (`http://hearme-pi.local:8000`).
+- `pi/collect_on_device.py --fast`: shorter pauses between examples.
+
+Next ideas: light from the front, 50-80 cm from the camera, a 1.5 s window,
+switch the runtime model to ExtraTrees, or use held hand shapes (per-frame
+vote) instead of movements.
+
 ## Verified on the hardware
 
 - An earlier revision of the Mega firmware was flashed and verified: the Pi sent

@@ -1,7 +1,11 @@
 {
   "phrases": [
-    {"id": 1, "key": "YES",  "text": "Yes",         "audio": "audio/yes.wav"},
-    {"id": 2, "key": "NO",   "text": "No",          "audio": "audio/no.wav"},
-    {"id": 3, "key": "HELP", "text": "I need help", "audio": "audio/help.wav"}
+    {"id": 1, "key": "YES",    "text": "Yes",               "audio": "audio/yes.wav"},
+    {"id": 2, "key": "NO",     "text": "No",                "audio": "audio/no.wav"},
+    {"id": 3, "key": "HELP",   "text": "I need help",       "audio": "audio/help.wav"},
+    {"id": 4, "key": "PAIN",   "text": "I am in pain",      "audio": "audio/pain.wav"},
+    {"id": 5, "key": "WATER",  "text": "I need water",      "audio": "audio/water.wav"},
+    {"id": 6, "key": "TOILET", "text": "I need the toilet", "audio": "audio/toilet.wav"},
+    {"id": 7, "key": "REPEAT", "text": "Can you repeat, please?", "audio": "audio/repeat.wav"}
   ]
 }
