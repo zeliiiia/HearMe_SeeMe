@@ -88,7 +88,7 @@ class LiveSession:
         preroll = deque(maxlen=10)          # 0.3 s before the voice starts
         sentence, speaking, loud, quiet = [], False, 0, 0
         last_partial = 0.0
-        self.on_status("Listening...")
+        self.on_status("Speak now")
 
         while not self._stop.is_set():
             now = time.monotonic()
@@ -120,7 +120,7 @@ class LiveSession:
                     speaking, quiet = True, 0
                     sentence = list(preroll)
                     last_partial = now
-                    self.on_status("Hearing...")
+                    self.on_status("Hearing you...")
                 continue
 
             sentence.append(x)
@@ -137,7 +137,7 @@ class LiveSession:
                     self.final.append(text)
                     print(f"\nDoctor: {text}", flush=True)
                 self.on_update(" ".join(self.final), "")
-                self.on_status("Listening...")
+                self.on_status("Speak now")
                 sentence, speaking, loud, quiet = [], False, 0, 0
                 preroll.clear()
                 last_voice = time.monotonic()

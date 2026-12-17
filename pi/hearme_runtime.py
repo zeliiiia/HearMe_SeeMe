@@ -13,8 +13,8 @@
   LISTEN (touch)                -> live transcript: the doctor's words appear
                                   on the screen while they speak, until STOP
                                   or 12 s of silence.
-  REPEAT (touch)                -> the last phrase (said again) or the last
-                                  transcript (shown again).
+  REPEAT (touch)                -> says "Can you repeat, please?" (the patient
+                                  asks the doctor to say it again).
 
 The terminal shows what the camera sees and what the microphone hears.
 
@@ -187,6 +187,7 @@ class Runtime:
         self.session = None              # LiveSession while LISTEN is on
         self.last = None                 # ("phrase", key) or ("doctor", text), for REPEAT
         self.playing = threading.Event()
+        self.restarting = False          # LISTEN is restarting after "repeat"
         self.gestures = None             # set in main()
 
     # ---- sign mode ---------------------------------------------------------
@@ -245,6 +246,15 @@ class Runtime:
             on_end=self._listen_ended)
         self.session.start()
 
+    def _restart_listening(self):
+        self.restarting = True               # the old session's end is not shown
+        deadline = time.monotonic() + 3
+        while self.session and self.session.running() and time.monotonic() < deadline:
+            time.sleep(0.05)                 # let the old session close
+        time.sleep(0.2)
+        self.restarting = False
+        self.start_listening()
+
     def stop_listening(self):
         if self.session and self.session.running():
             self.session.stop()
@@ -253,16 +263,8 @@ class Runtime:
         print(f"\nLISTEN finished{': ' + note if note else ''}", flush=True)
         if text:
             self.last = ("doctor", text)
-        self.mega.listen_end(note)
-
-    def repeat(self):
-        if self.last is None:
-            self.mega.text("Nothing to repeat yet")
-        elif self.last[0] == "phrase":
-            self.say(self.last[1])
-        else:
-            self.mega.live(self.last[1], "")
-            self.mega.listen_end("")
+        if not self.restarting:
+            self.mega.listen_end(note)
 
     # ---- inputs --------------------------------------------------------------
     def on_mega_line(self, line):
@@ -281,8 +283,13 @@ class Runtime:
             self.start_listening()
         elif line == "EVENT,LISTEN_STOP":
             self.stop_listening()
+        elif line == "EVENT,REPEAT_LISTEN":
+            # Long press while listening: ask to repeat, then a fresh transcript.
+            self.stop_listening()
+            self.say("REPEAT", show=False)
+            threading.Thread(target=self._restart_listening, daemon=True).start()
         elif line == "EVENT,REPEAT":
-            self.repeat()
+            self.say("REPEAT", show=False)   # the patient asks the doctor to repeat
 
     def poll(self):
         self.check_sign_timeout()

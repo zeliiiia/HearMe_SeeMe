@@ -57,6 +57,10 @@ TouchScreen ts = TouchScreen(XP, YP, XM, YM, 300);
 // true = screen turned 180 degrees (image and touch). false = original.
 const bool SCREEN_FLIPPED = true;
 
+// RGB LED wiring. Common anode (long leg to 5 V): a colour lights when its pin
+// is LOW. If the start-up test is not red -> green -> blue, set this to false.
+const bool LED_COMMON_ANODE = true;
+
 // Touch calibration (provisional)
 const int TS_MINX = 120;
 const int TS_MAXX = 900;
@@ -82,12 +86,18 @@ const uint16_t C_TEAL   = RGB(13, 148, 136);
 const uint16_t C_VIOLET = RGB(124, 58, 237);
 const uint16_t C_CYAN   = RGB(8, 145, 178);
 const uint16_t C_PINK   = RGB(219, 39, 119);
+const uint16_t C_LIGHT  = RGB(203, 213, 225);  // text still being written
 
 // ==================================================
 // 3. LAYOUT (320 x 240, landscape)
 // ==================================================
 
 struct Box { int x, y, w, h; };
+
+// RGB LED colours (declared here so the Arduino tools see it before any function).
+enum LedColour { LED_OFF, LED_RED, LED_GREEN, LED_BLUE, LED_YELLOW, LED_CYAN,
+                 LED_MAGENTA, LED_WHITE };
+
 
 const Box TILE_YES    = {10, 44, 147, 92};
 const Box TILE_NO     = {163, 44, 147, 92};
@@ -146,6 +156,7 @@ uint16_t resultColour = 0;        // background behind the sign status line
 const unsigned long WELCOME_DURATION = 4000;
 const unsigned long PHRASE_DURATION = 5000;   // phrase screen returns home after this
 const unsigned long LONG_PRESS_TIME = 1500;
+const unsigned long VERY_LONG_PRESS_TIME = 4000;   // emergency while listening
 const unsigned long DEBOUNCE_TIME = 40;
 const unsigned long BUZZER_INTERVAL = 250;
 const unsigned long MOTOR_INTERVAL = 300;
@@ -183,6 +194,19 @@ bool touchNeedsRelease = false;
 // Serial line from the Pi, collected without blocking the loop.
 char rxLine[320];
 uint16_t rxLen = 0;
+
+// RGB LED (only on/off per colour: these pins have no PWM, so 7 colours).
+//   start-up: red, green, blue test     home: short green blink every 3 s
+//   sign mode: cyan (camera on)          listening: blue
+//   a phrase is said: its colour for 2 s
+//   HELP / PAIN / WATER / TOILET: keeps blinking in that colour until
+//   someone touches the screen (a silent call light for the nurse)
+//   emergency: fast red blink
+LedColour ledNow = LED_WHITE;       // what the LED shows (forces the first write)
+LedColour flashColour = LED_OFF;
+unsigned long flashUntil = 0;
+LedColour requestColour = LED_OFF;  // pending request, until a touch
+char requestKey[8] = "";
 
 // Live transcript shown on the listen screen.
 char liveFinal[241];
@@ -253,6 +277,7 @@ void loop() {
 
   readButton();
   readSerialCommands();
+  if (currentState != EMERGENCY_MODE) updateLed();
 
   switch (currentState) {
 
@@ -291,8 +316,11 @@ void loop() {
 
 // ==================================================
 // 8. BUTTON
-// SHORT PRESS = sign mode on / off
-// LONG PRESS  = emergency on / off
+// SHORT PRESS: home/other screens -> LISTEN, LISTEN <-> SIGNS
+//              (back to home only with the screen's BACK / STOP)
+// LONG PRESS (1.5 s): emergency on / off
+//   in LISTEN: released between 1.5 and 4 s -> "Can you repeat, please?"
+//              and the transcript starts again; held 4 s -> emergency
 // ==================================================
 
 void readButton() {
@@ -306,22 +334,55 @@ void readButton() {
 
   if (millis() - lastButtonChange < DEBOUNCE_TIME) return;
 
+  bool listening = currentState == LISTEN_MODE;
+
   if (reading != stableButtonState) {
     stableButtonState = reading;
     if (stableButtonState == LOW) {
-      buttonPressStart = millis();
+      buttonPressStart = millis();     // a new press starts now
       buttonWasHandled = false;
-    } else if (!buttonWasHandled && millis() - buttonPressStart < LONG_PRESS_TIME) {
-      toggleCameraMode();
+    } else if (!buttonWasHandled) {
+      unsigned long held = millis() - buttonPressStart;
+      buttonWasHandled = true;
+      if (held < LONG_PRESS_TIME) shortPress();
+      else if (listening) askToRepeat();          // released before 4 s
     }
   }
 
-  if (stableButtonState == LOW && !buttonWasHandled &&
-      millis() - buttonPressStart >= LONG_PRESS_TIME) {
-    buttonWasHandled = true;
-    if (currentState == EMERGENCY_MODE) endEmergency();
-    else activateEmergencyMode();
+  if (stableButtonState == LOW && !buttonWasHandled) {
+    unsigned long held = millis() - buttonPressStart;   // measured after the press began
+    unsigned long limit = listening ? VERY_LONG_PRESS_TIME : LONG_PRESS_TIME;
+    if (held >= limit) {
+      buttonWasHandled = true;
+      if (currentState == EMERGENCY_MODE) endEmergency();
+      else activateEmergencyMode();
+    }
   }
+}
+
+void shortPress() {
+  if (currentState == EMERGENCY_MODE || currentState == WELCOME) return;
+  if (currentState == LISTEN_MODE) {
+    toggleCameraMode();                    // LISTEN -> SIGNS (stops listening)
+  } else if (currentState == CAMERA_MODE) {
+    Serial.println("EVENT,CAMERA_STOP");   // SIGNS -> LISTEN
+    startListening();
+  } else {
+    startListening();                      // home or any other screen -> LISTEN
+  }
+}
+
+// Long press while listening: the patient asks the doctor to say it again.
+// The Pi plays the phrase and starts a fresh transcript.
+void askToRepeat() {
+  liveFinal[0] = '\0';
+  livePartial[0] = '\0';
+  listenActive = true;
+  flashColour = LED_CYAN;
+  flashUntil = millis() + 2000;
+  Serial.println("EVENT,REPEAT_LISTEN");
+  drawListenScreen();
+  drawListenStatus("Asked to repeat");
 }
 
 // ==================================================
@@ -363,10 +424,23 @@ void startListening() {
   currentState = LISTEN_MODE;
   Serial.println("EVENT,LISTEN");
   drawListenScreen();
-  drawListenStatus("Waiting for speech...");
+}
+
+// A phrase was said: flash its colour; a request keeps blinking until a touch.
+void noteSaid(const char *key) {
+  LedColour c = ledColourFor(key);
+  flashColour = c;
+  flashUntil = millis() + 2000;
+  if (strcmp(key, "HELP") == 0 || strcmp(key, "PAIN") == 0 ||
+      strcmp(key, "WATER") == 0 || strcmp(key, "TOILET") == 0) {
+    requestColour = c;
+    strncpy(requestKey, key, sizeof(requestKey) - 1);
+    requestKey[sizeof(requestKey) - 1] = '\0';
+  }
 }
 
 void showPhrase(const char *key, const char *text) {
+  noteSaid(key);
   currentState = PHRASE_MODE;
   phraseStart = millis();
   drawPhraseScreen(key, text);
@@ -403,7 +477,7 @@ void runEmergencyAlarm() {
   if (now - previousLedMillis >= LED_INTERVAL) {
     previousLedMillis = now;
     ledState = !ledState;
-    setRedLED(ledState);
+    ledWrite(ledState ? LED_RED : LED_OFF);
   }
 }
 
@@ -474,6 +548,12 @@ void readTouchscreen() {
   previousTouchMillis = millis();
   touchNeedsRelease = true;         // one action per touch
 
+  if (requestColour != LED_OFF) {   // someone came: the request is seen
+    requestColour = LED_OFF;
+    requestKey[0] = '\0';
+    if (currentState == IDLE) drawHeader("READY", C_GREEN);
+  }
+
   switch (currentState) {
 
     case IDLE:
@@ -490,8 +570,10 @@ void readTouchscreen() {
       } else if (inBox(TILE_SIGNS, x, y)) {
         toggleCameraMode();
       } else if (inBox(TILE_REPEAT, x, y)) {
-        flashBox(TILE_REPEAT, C_CARD2);
+        // The patient asks the doctor to say it again.
         Serial.println("EVENT,REPEAT");
+        flashBox(TILE_REPEAT, C_CARD2);
+        showPhrase("REPEAT", "Can you repeat, please?");
       }
       break;
 
@@ -574,7 +656,10 @@ void handleCommand(char *cmd) {
   if (startsWith(cmd, "SAY:")) {
     char key[8], text[60];
     copyUntil(text, sizeof(text), copyUntil(key, sizeof(key), cmd + 4, '|'), '\n');
-    if (currentState == CAMERA_MODE) drawSignResult(key, text);
+    if (currentState == CAMERA_MODE) {
+      noteSaid(key);
+      drawSignResult(key, text);
+    }
     else if (currentState != EMERGENCY_MODE && currentState != WELCOME) showPhrase(key, text);
     return;
   }
@@ -708,7 +793,7 @@ int flowText(const Flow &f, int start, int x0, int x1, int yBase, int maxLines,
     if (line >= maxLines) return maxLines + 1;
 
     if (draw) {
-      tft.setTextColor(startWord < f.lenA ? C_TEXT : C_MUTED);
+      tft.setTextColor(startWord < f.lenA ? C_TEXT : C_LIGHT);
       tft.setCursor(x, yBase + line * FLOW_LINE);
       tft.print(word);
     }
@@ -800,6 +885,7 @@ uint16_t colourFor(const char *key) {
   if (strcmp(key, "PAIN") == 0) return C_VIOLET;
   if (strcmp(key, "WATER") == 0) return C_CYAN;
   if (strcmp(key, "TOILET") == 0) return C_PINK;
+  if (strcmp(key, "REPEAT") == 0) return C_CARD2;
   return C_BLUE;
 }
 
@@ -831,7 +917,8 @@ void updateWelcomeBar() {
 void drawHomeScreen() {
   if (!screenReady) return;
   tft.fillScreen(C_BG);
-  drawHeader("READY", C_GREEN);
+  if (requestColour != LED_OFF) drawHeader(requestKey, colourFor(requestKey));
+  else drawHeader("READY", C_GREEN);
 
   tft.fillRoundRect(TILE_YES.x, TILE_YES.y, TILE_YES.w, TILE_YES.h, 12, C_GREEN);
   drawCentered(&FreeSansBold18pt7b, "YES", TILE_YES.x + TILE_YES.w / 2, 100, C_TEXT);
@@ -917,32 +1004,48 @@ void drawSignResult(const char *key, const char *text) {
 
 // ---- live transcript -----------------------------------------------------
 
+// Listen screen: a status row (coloured dot + words), then the doctor's words.
+// While nobody has spoken yet the card says what to do.
+const int LISTEN_TEXT_TOP = 36;      // below the status row, inside the card
+
 void drawListenScreen() {
   if (!screenReady) return;
   tft.fillScreen(C_BG);
   drawHeader(listenActive ? "LISTENING" : "DONE", listenActive ? C_RED : C_CARD2);
   const Box &c = CARD_FULL;
   tft.fillRoundRect(c.x, c.y, c.w, c.h, 12, C_CARD);
-  drawText(NULL, "DOCTOR SAYS", c.x + 12, c.y + 10, C_MUTED);
-  drawButton(BTN_BOTTOM, listenActive ? "STOP" : "BACK", listenActive ? C_RED : C_CARD2);
+  tft.drawFastHLine(c.x + 10, c.y + 30, c.w - 20, C_CARD2);
+  drawListenStatus(listenActive ? "Speak now" : "Finished");
+  drawTranscript();
+  drawButton(BTN_BOTTOM, listenActive ? "FINISH" : "BACK", listenActive ? C_RED : C_CARD2);
 }
 
+// Status row: red dot while listening, green when finished.
 void drawListenStatus(const char *text) {
   if (!screenReady || currentState != LISTEN_MODE) return;
   const Box &c = CARD_FULL;
-  tft.fillRect(c.x + 120, c.y + 8, c.w - 128, 12, C_CARD);
-  char line[28];
+  tft.fillRect(c.x + 8, c.y + 6, c.w - 16, 22, C_CARD);
+  tft.fillCircle(c.x + 18, c.y + 16, 5, listenActive ? C_RED : C_GREEN);
+  char line[32];
   strncpy(line, text, sizeof(line) - 1);
   line[sizeof(line) - 1] = '\0';
-  drawText(NULL, line, c.x + c.w - 12 - strlen(line) * 6, c.y + 10, C_MUTED);
+  drawText(&FreeSansBold9pt7b, line, c.x + 30, c.y + 22, C_TEXT);
 }
 
 void drawTranscript() {
   if (!screenReady) return;
   const Box &c = CARD_FULL;
-  tft.fillRect(c.x + 6, c.y + 24, c.w - 12, c.h - 30, C_CARD);
+  tft.fillRect(c.x + 6, c.y + LISTEN_TEXT_TOP - 4, c.w - 12, c.h - LISTEN_TEXT_TOP, C_CARD);
+  if (liveFinal[0] == '\0' && livePartial[0] == '\0') {      // nothing yet: say what to do
+    iconMic(160, c.y + 70, C_MUTED);
+    drawCentered(&FreeSans9pt7b, listenActive ? "Doctor: speak towards the device"
+                                              : "Nothing was heard",
+                 160, c.y + 106, C_TEXT);
+    if (listenActive) drawCentered(NULL, "Your words will appear here", 160, c.y + 116, C_MUTED);
+    return;
+  }
   Flow f = {liveFinal, livePartial, (int)strlen(liveFinal), (int)strlen(livePartial)};
-  drawFlowTail(f, c.x + 12, c.x + c.w - 12, c.y + 44, 5);
+  drawFlowTail(f, c.x + 12, c.x + c.w - 12, c.y + LISTEN_TEXT_TOP + 20, 4);
 }
 
 // The Pi stopped transcribing: keep the text, show DONE and BACK.
@@ -951,14 +1054,8 @@ void finishListen(const char *note) {
   if (!screenReady) return;
   drawHeader("DONE", C_CARD2);
   drawButton(BTN_BOTTOM, "BACK", C_CARD2);
-  if (note && note[0]) {
-    if (liveFinal[0] == '\0' && livePartial[0] == '\0') {
-      strncpy(livePartial, note, sizeof(livePartial) - 1);
-      livePartial[sizeof(livePartial) - 1] = '\0';
-      drawTranscript();
-    }
-  }
-  drawListenStatus("Finished");
+  drawListenStatus(note && note[0] ? note : "Finished - tap BACK");
+  if (liveFinal[0] == '\0' && livePartial[0] == '\0') drawTranscript();
 }
 
 // ---- phrase, notice and emergency ------------------------------------------
@@ -1003,16 +1100,50 @@ void drawEmergencyScreen() {
 // 15. OUTPUT HELPERS
 // ==================================================
 
-void setRedLED(bool state) {
-  digitalWrite(RED_PIN, state ? HIGH : LOW);
-  digitalWrite(GREEN_PIN, LOW);
-  digitalWrite(BLUE_PIN, LOW);
+LedColour ledColourFor(const char *key) {
+  if (strcmp(key, "YES") == 0) return LED_GREEN;
+  if (strcmp(key, "NO") == 0) return LED_RED;
+  if (strcmp(key, "HELP") == 0) return LED_YELLOW;
+  if (strcmp(key, "PAIN") == 0) return LED_MAGENTA;
+  if (strcmp(key, "WATER") == 0) return LED_BLUE;
+  if (strcmp(key, "TOILET") == 0) return LED_WHITE;
+  return LED_CYAN;                                   // REPEAT and others
+}
+
+void ledWrite(LedColour c) {
+  if (c == ledNow) return;
+  ledNow = c;
+  bool r = c == LED_RED || c == LED_YELLOW || c == LED_MAGENTA || c == LED_WHITE;
+  bool g = c == LED_GREEN || c == LED_YELLOW || c == LED_CYAN || c == LED_WHITE;
+  bool b = c == LED_BLUE || c == LED_CYAN || c == LED_MAGENTA || c == LED_WHITE;
+  digitalWrite(RED_PIN, (r != LED_COMMON_ANODE) ? HIGH : LOW);
+  digitalWrite(GREEN_PIN, (g != LED_COMMON_ANODE) ? HIGH : LOW);
+  digitalWrite(BLUE_PIN, (b != LED_COMMON_ANODE) ? HIGH : LOW);
+}
+
+// Called every loop (not during the emergency, which blinks red itself).
+void updateLed() {
+  unsigned long now = millis();
+  if (currentState == WELCOME) {                     // start-up test
+    unsigned long t = now - welcomeStart;
+    ledWrite(t < 700 ? LED_RED : t < 1400 ? LED_GREEN : t < 2100 ? LED_BLUE : LED_OFF);
+    return;
+  }
+  if ((long)(flashUntil - now) > 0) {
+    ledWrite(flashColour);
+    return;
+  }
+  if (requestColour != LED_OFF) {                    // call light: slow blink
+    ledWrite(now % 1500 < 700 ? requestColour : LED_OFF);
+    return;
+  }
+  if (currentState == CAMERA_MODE) ledWrite(LED_CYAN);
+  else if (currentState == LISTEN_MODE && listenActive) ledWrite(LED_BLUE);
+  else ledWrite(now % 3000 < 120 ? LED_GREEN : LED_OFF);  // alive
 }
 
 void allLEDsOff() {
-  digitalWrite(RED_PIN, LOW);
-  digitalWrite(GREEN_PIN, LOW);
-  digitalWrite(BLUE_PIN, LOW);
+  ledWrite(LED_OFF);
 }
 
 void allOutputsOff() {
